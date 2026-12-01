@@ -253,6 +253,107 @@ function notifyLine() {
   return `<div class="alert" style="margin-top:8px">${badge(k[0], "카톡 알림")}<div class="t">${k[1]}${sent}${st.kakao === "expired" || st.kakao === "off" ? ' <a href="kakao.html">연결하기</a>' : ""}${warnPf}${warnPw}</div></div>`;
 }
 
+// ═════════ 항목을 누르면: 관련 화면으로 이동 / 무엇을 하면 되는지 ═════════
+function goTo(view, id, prep) {
+  $("#sheet").classList.remove("on");
+  if (prep) prep();
+  go(view);
+  if (!id) return;
+  let n = 0; const t = setInterval(() => { // 내 포트는 백그라운드 계산 뒤에 그려지므로 카드가 생길 때까지 기다림
+    const el = document.getElementById(id);
+    if (el) { clearInterval(t); const y = el.getBoundingClientRect().top + window.scrollY - 76; window.scrollTo({ top: Math.max(0, y), behavior: "smooth" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); }
+    else if (++n > 80) clearInterval(t);
+  }, 150);
+}
+function sheet(title, body) {
+  $("#sheetBox").innerHTML = `<h3>${esc(title)}</h3>${body}<div class="row" style="margin-top:14px"><button class="btn" id="sheetX">닫기</button></div>`;
+  $("#sheet").classList.add("on"); $("#sheetX").onclick = () => $("#sheet").classList.remove("on");
+  $("#sheetBox").querySelectorAll("[data-goto]").forEach(b => b.onclick = () => { const [v, id] = b.dataset.goto.split("#"); goTo(v, id); });
+  $("#sheetBox").scrollTop = 0;
+}
+const gotoBtn = (label, target, primary) => `<button class="btn${primary ? " primary" : ""}" data-goto="${target}">${esc(label)}</button>`;
+// 재편 시뮬레이터에 비중(원화 기준)을 주수로 넣고 그쪽으로 이동
+function simFromWeights(w1, title) {
+  const P = S.port, H0 = curHoldings(), r = E.toShares(S.ctx, w1, P.W.nav, H0, +S.cash || 0, S.set.bounds);
+  const rows = H0.map(h => ({ t: h.t, now: h.shares, shares: 0 }));
+  for (const h of r.holdings) { const x = rows.find(z => z.t === h.t); if (x) x.shares = h.shares; else rows.push({ t: h.t, now: 0, shares: h.shares }); }
+  S.sim = { rows }; S.simRes = null; S.simNote = title || null;
+  goTo("port", "simCard");
+  setTimeout(() => { const o = $("#simOut"); if (o) o.innerHTML = spin("시뮬레이션 계산 중…"); runSim().then(() => refreshPort()).catch(() => { }); }, 300);
+}
+function recFor(pred) { return S.rec && S.rec.actions ? S.rec.actions.filter(pred).slice(0, 3) : []; }
+const recLine = a => `<li>${esc(a.title)} — ${E.limLabel(S.set.limit)} ${won(a.varL0)} → ${won(a.varL1)}, 변동성 ${sgp(a.dVolEwma).replace(/pos|neg/, "")}</li>`;
+function openDiag(key) {
+  if (!portReady()) return;
+  const P = S.port, d = P.diag, W = P.W, it = d.items.find(i => i.key === key) || {};
+  const head = `<p class="desc">${badge(["ok", "warning", "critical"][it.level || 0], it.label || "")} ${esc(it.text || "")}</p>`;
+  if (key === "limit") {
+    const a = d.limAct, hc = E.limHC(S.set.limit);
+    const what = a ? (a.kind === "cut" ? (a.reachable ? `<p>한도 초과 — 목표 비율 그대로 위험자산을 <b>${pct(a.k, 0)} → ${pct(a.kNew, 0)}</b>(${won(a.amt)}어치)로 줄여 SGOV로 옮기면 사용률 90%가 됩니다.</p>` : `<p>SGOV로만 옮겨서는 한도 아래로 못 내려갑니다(원화 기준 환율 위험). 재편안의 원화 현금·다른 ETF 안을 보세요.</p>`)
+      : `<p>여유 — 위험자산을 <b>${pct(a.k, 0)} → ${pct(a.kNew, 0)}</b>(${won(a.amt)}어치)까지 다시 늘려도 사용률 90% 안입니다.</p>`)
+      : d.util > 1 ? `<p>한도를 조금 넘었지만 105% 이내라 규칙상 대기입니다. 지금 줄이고 싶으면 재편안을 보세요.</p>` : d.util < 0.7 ? `<p>여유가 있습니다. 늘리는 재편안을 볼 수 있습니다.</p>` : `<p>조치가 필요 없는 구간입니다.</p>`;
+    sheet("위험한도", head + what + `<p class="note">${E.limLabel(S.set.limit)} ${won(d.V.boot[hc.h][hc.c].amt)} / 한도 ${won(d.limAmt)}. 재편안은 종목별 주수까지 계산되어 있습니다.</p>
+      <div class="row">${gotoBtn("재편안 보기", "port#planCard", true)}${gotoBtn("VaR 자세히", "port#varCard")}</div>`);
+  } else if (key === "conc") {
+    const C = d.C, rows = Object.keys(C).filter(t => t[0] !== "_").sort((x, y) => C[y].ewma - C[x].ewma).slice(0, 6);
+    const top = rows[0], R = recFor(a => a.from === top || a.from === "*risky");
+    sheet("위험 집중", head + `<p>한 종목이 포트 변동성의 절반 넘게 차지하면 그 종목 하나에 포트 전체가 좌우됩니다. 비중보다 위험기여가 훨씬 큰 종목이 줄일 대상입니다.</p>
+      ${table(["종목", "비중", "위험기여 최근", "3년"], rows.map(t => [t, pct(W.w[t] || 0), `<b>${pct(C[t].ewma)}</b>`, pct(C[t].y3)]))}
+      ${R.length ? `<p style="margin-top:8px"><b>이 위험을 줄이는 안 (지금 할 일에서)</b></p><ul>${R.map(recLine).join("")}</ul>` : ""}
+      <div class="row">${gotoBtn("지금 할 일 보기", "port#recCard", true)}${gotoBtn("보유 현황", "port#holdCard")}<button class="btn" id="dgSim">${esc(top)} 절반으로 시뮬레이션</button></div>`);
+    const b = $("#dgSim"); if (b) b.onclick = () => { const w1 = Object.assign({}, W.w); const x = w1[top] / 2; w1[top] -= x; w1.SGOV = (w1.SGOV || 0) + x; simFromWeights(w1, `${top} 절반을 SGOV로`); };
+  } else if (key === "dup") {
+    const D = d.D.slice(0, 4), d0 = D[0], R = recFor(a => d0 && (a.from === d0.a || a.from === d0.b));
+    sheet("중복 노출", head + `<p>두 종목이 거의 똑같이 움직이면(상관 0.9 이상) 사실상 한 종목을 두 번 산 것과 같아 분산 효과가 없습니다. 둘 중 하나를 줄이거나, 상관이 낮은 자산으로 바꾸는 것을 검토하세요.</p>
+      ${table(["쌍", "6개월 상관", "12개월", "합산 비중"], D.map(x => [`${x.a}–${x.b}`, `<b>${num(x.c126)}</b>`, num(x.c252), pct(x.w, 0)]))}
+      ${R.length ? `<p style="margin-top:8px"><b>관련된 안 (지금 할 일에서)</b></p><ul>${R.map(recLine).join("")}</ul>` : ""}
+      <div class="row"><button class="btn primary" id="dgPair">${d0 ? esc(d0.a + "·" + d0.b) : ""} 대신할 짝 찾기</button>${gotoBtn("상관표 보기", "port#corrCard")}${gotoBtn("지금 할 일", "port#recCard")}</div>`);
+    const b = $("#dgPair"); if (b && d0) b.onclick = () => goTo("mkt", null, () => { S.mkt = "pair"; S.basket = [d0.a, d0.b]; });
+  } else if (key === "stress") {
+    const L = d.S.filter(x => x.krw !== null).sort((x, y) => x.krw - y.krw).slice(0, 4);
+    const R = S.rec && S.rec.actions ? S.rec.actions.filter(a => a.worst1 !== null && a.worst0 !== null && a.worst1 > a.worst0 + 0.01).sort((x, y) => (y.worst1 - y.worst0) - (x.worst1 - x.worst0)).slice(0, 3) : [];
+    sheet("위기 방어", head + `<p>지금 비중 그대로 과거 위기를 다시 겪는다면 얼마나 잃는지입니다(원화 기준, 지금 평가액 ${won(W.nav)}).</p>
+      ${table(["위기", "내 포트", "S&P500"], L.map(x => [esc(x.name), `<b>${sg(x.krw)}</b><div>${wonS(x.krw * W.nav)}</div>`, sg(x.spy_krw)]))}
+      ${R.length ? `<p style="margin-top:8px"><b>최악의 위기 손실을 줄이는 안</b></p><ul>${R.map(a => `<li>${esc(a.title)} — 최악 ${sg(a.worst0)} → ${sg(a.worst1)} (${wonS((a.worst1 - a.worst0) * W.nav)})</li>`).join("")}</ul>` : ""}
+      <div class="row">${gotoBtn("위기 재현 전체", "port#stressCard", true)}${gotoBtn("지금 할 일", "port#recCard")}</div>`);
+  } else if (key === "eff") {
+    const Ef = d.Ef, tk = Ef.tickers, ms = E.METHODS, lp = S.market.last_px, fx = S.market.meta.fx_now;
+    const now = Ef.res.shrink.wNow, T = ms.map(([m]) => Ef.res[m].wTarget);
+    const dir = tk.map((t, j) => { const ds = T.map(x => x[j] - now[j]); return ds.every(v => v > 0.02) ? "▲ 늘리기" : ds.every(v => v < -0.02) ? "▼ 줄이기" : "엇갈림"; });
+    const rows = tk.map((t, j) => [t, pct(now[j], 0), ...T.map(x => pct(x[j], 0)), dir[j].startsWith("▲") ? `<span class="pos">${dir[j]}</span>` : dir[j].startsWith("▼") ? `<span class="neg">${dir[j]}</span>` : `<span class="note">${dir[j]}</span>`]);
+    const sh = Ef.res.shrink, dShares = tk.map((t, j) => [t, lp[t] ? Math.round((sh.wTarget[j] - now[j]) * W.nav / (lp[t] * fx)) : 0]).filter(x => x[1] !== 0);
+    sheet("투자선 효율 — 같은 변동성에서 비중을 어떻게 바꾸라는 건가", head + `<p>지금 포트와 <b>변동성이 같은</b> 투자선 지점의 비중입니다. 기대수익 가정마다 답이 크게 다르므로, <b>세 가정이 같은 방향을 가리키는 종목만</b> 믿을 만합니다. 한 가정의 비중을 그대로 따라가면 추정 오차에 베팅하는 셈입니다.</p>
+      ${table(["종목", "지금", "과거평균", "축소", "균형", "세 가정 공통"], rows)}
+      <p class="note">기대수익: 지금 ${ms.map(([m, l]) => `${l} ${pct(Ef.res[m].ret, 1)}→${pct(Ef.res[m].retTarget, 1)}`).join(" · ")} (원화, 연). 축소 추정 기준으로 옮기려면: ${dShares.map(([t, n]) => `${t} ${n > 0 ? "+" : ""}${n}주`).join(", ") || "변화 없음"}.</p>
+      <div class="row"><button class="btn primary" id="dgSimEff">축소 추정 비중으로 시뮬레이션</button><button class="btn" id="dgSimHalf">절반만 옮겨서 시뮬레이션</button>${gotoBtn("투자선에서 보기", "fr#frW8")}</div>`);
+    const mk = f => { const o = {}; tk.forEach((t, j) => { const v = now[j] + (sh.wTarget[j] - now[j]) * f; if (v > 1e-6) o[t] = v; }); if (W.w[E.CASH]) o[E.CASH] = W.w[E.CASH]; return o; };
+    $("#dgSimEff").onclick = () => simFromWeights(mk(1), "투자선(축소 추정) 비중");
+    $("#dgSimHalf").onclick = () => simFromWeights(mk(0.5), "투자선 쪽으로 절반");
+  }
+}
+// 알림 상태 항목 → 관련 화면
+function openAlert(key) {
+  const [k, a] = key.split(":");
+  if (k === "util" || k === "lim") return openDiag("limit");
+  if (k === "dup") return openDiag("dup");
+  if (k === "band" || k === "cal") return goTo("port", "rbCard");
+  if (k === "rs") return goTo("mkt", null, () => { S.mkt = "rs"; S.rsSel = a; });
+  if (k === "dd" || k === "move") {
+    const P = S.port; if (!portReady()) return;
+    const it = P.alerts.find(x => x.key === key) || {};
+    const rows = Object.keys(P.W.w).filter(t => t !== E.CASH).map(t => { const r = E.krw(S.ctx, t), x = r[S.ctx.n - 1]; return [t, P.W.w[t], Number.isFinite(x) ? x : 0]; }).sort((x, y) => x[2] * x[1] - y[2] * y[1]);
+    return sheet(k === "dd" ? "낙폭" : "하루 변동", `<p class="desc">${badge(it.level || "ok", it.label || "")} ${esc(it.text || "")} ${esc(it.dist || "")}</p>
+      ${k === "move" ? table(["종목", "비중", "마지막 거래일(원화)", "포트 기여"], rows.map(([t, w, x]) => [t, pct(w, 0), sg(x), wonS(w * x * P.W.nav)])) : "<p>고점 대비 얼마나 내려와 있는지입니다. 한도와 별개로, 미리 정한 낙폭(설정의 경고 기준)에 닿으면 알립니다. 무엇을 할지는 위험한도와 재편안을 기준으로 판단하세요.</p>"}
+      <div class="row">${gotoBtn("위험한도·재편안", "port#planCard", true)}${gotoBtn("위기 재현", "port#stressCard")}</div>`);
+  }
+  return goTo("port");
+}
+document.addEventListener("click", e => {
+  if (e.target.closest("[data-info]")) return;
+  const d = e.target.closest("[data-dk]"); if (d) { openDiag(d.dataset.dk); return; }
+  const a = e.target.closest("[data-ak]"); if (a) openAlert(a.dataset.ak);
+});
+
 // ═════════ 홈 ═════════
 function renderHome() {
   const el = $("#v-home");
@@ -271,12 +372,13 @@ function renderHome() {
     const d = S.port.diag, vl = { "양호": "ok", "보통": "warning", "점검 필요": "critical" }[d.verdict];
     html += `<div class="card"><div class="spread"><h2>내 포트폴리오 진단</h2>${badge(vl, d.verdict)}</div>
       <p class="desc">총 ${won(S.port.W.nav)} · 위험 쪽 ${d.items.length}개 항목 종합</p>
-      ${d.items.map(i => `<div class="alert">${badge(["ok", "warning", "critical"][i.level], i.label)}<div class="t">${esc(i.text)}</div></div>`).join("")}
+      ${d.items.map(i => `<div class="alert click" data-dk="${i.key}" role="button">${badge(["ok", "warning", "critical"][i.level], i.label)}<div class="t">${esc(i.text)}</div><span class="chev">›</span></div>`).join("")}
+      <p class="note">항목을 누르면 무엇을 하면 되는지와 관련 화면이 나옵니다.</p>
       <div style="margin-top:8px">${S.rec && S.rec.error ? `추천 계산 실패: ${esc(S.rec.error)}` : S.rec ? (S.rec.actions[0] ? `<b>지금 할 일 1순위:</b> ${esc(S.rec.actions[0].title)} — 변동성 ${sgp(S.rec.actions[0].dVolEwma)}, ${E.limLabel(S.set.limit)} ${won(S.rec.actions[0].varL0)} → ${won(S.rec.actions[0].varL1)}` : "추천할 변경 없음") : '<span class="spin"></span> 추천 계산 중'}
       <button class="btn" style="margin-left:6px" data-go="port">자세히</button></div></div>`;
     const A = S.port.alerts, act = A.filter(a => a.level !== "ok");
     html += `<div class="card"><h2>알림 상태</h2><p class="desc">알림이 없다면 아래 항목이 모두 기준 안에 있다는 뜻입니다. 오른쪽은 기준까지 남은 거리입니다.</p>
-      ${(act.length ? act : []).concat(A.filter(a => a.level === "ok")).map(a => `<div class="alert">${badge(a.level, a.label)}${ib({ "중복 노출": "중복 노출", "상대강도(참고)": "상대강도", "리밸런싱": "리밸런싱", "정기 리밸런싱": "리밸런싱", "위험한도": "위험한도", "한도 축소": "한도 맞춤 재편안", "다시 늘리기": "위험한도" }[a.label] || "")}<div class="t">${esc(a.text)}<div class="d">${esc(a.dist || "")}</div></div></div>`).join("")}</div>`;
+      ${(act.length ? act : []).concat(A.filter(a => a.level === "ok")).map(a => `<div class="alert click" data-ak="${esc(a.key)}" role="button">${badge(a.level, a.label)}${ib({ "중복 노출": "중복 노출", "상대강도(참고)": "상대강도", "리밸런싱": "리밸런싱", "정기 리밸런싱": "리밸런싱", "위험한도": "위험한도", "한도 축소": "한도 맞춤 재편안", "다시 늘리기": "위험한도" }[a.label] || "")}<div class="t">${esc(a.text)}<div class="d">${esc(a.dist || "")}</div></div><span class="chev">›</span></div>`).join("")}</div>`;
   } else {
     html += `<div class="card"><h2>내 포트폴리오</h2><p class="desc">보유 ETF와 주수를 입력하면 진단, VaR, 편입·편출 제안, 알림 상태가 여기에 표시됩니다. 입력한 내용은 이 휴대폰에만 저장됩니다.</p><button class="btn primary" data-go="port">보유내역 입력</button></div>`;
   }
@@ -326,19 +428,20 @@ function renderPort() {
     if (W.missing.length) html += `<div class="banner">${W.missing.join(", ")}: 아직 시세 데이터가 없어 계산에서 빠져 있습니다. 보유내역이 알림 서버에 올라가 있으면 다음 자동 점검 때 시세를 받아옵니다(홈의 '지금 점검'을 누르면 3~5분).</div>`;
     const vl = { "양호": "ok", "보통": "warning", "점검 필요": "critical" }[d.verdict];
     html += `<div class="card"><div class="spread"><h2>진단</h2>${badge(vl, d.verdict)}</div>
-      ${d.items.map(i => `<div class="alert">${badge(["ok", "warning", "critical"][i.level], i.label)}<div class="t">${esc(i.text)}</div></div>`).join("")}
+      ${d.items.map(i => `<div class="alert click" data-dk="${i.key}" role="button">${badge(["ok", "warning", "critical"][i.level], i.label)}<div class="t">${esc(i.text)}</div><span class="chev">›</span></div>`).join("")}
+      <p class="note">항목을 누르면 무엇을 하면 되는지와 관련 화면이 나옵니다.</p>
       <h3>최근 작동 (설명용)</h3>
       ${table(["기간", "내 포트", "S&P500", "60/40"], Object.entries(d.recent).map(([k, r]) => [k, sg(r.port), sg(r.spy), sg(r.b6040)]))}
       <p class="note">최근 성과는 '현 시장에서 어땠는지'를 보여줄 뿐, 앞으로의 성과를 예측하지 않습니다(검증 결과는 시장 탭).</p></div>`;
     // 보유 현황
     const tk = Object.keys(W.w).sort((a, b) => W.w[b] - W.w[a]);
-    html += `<div class="card"><h2>보유 현황</h2><p class="desc">총 ${won(W.nav)} · 위험기여 = 그 종목이 포트폴리오 변동성에서 차지하는 몫 (EWMA ≈ 최근 1개월 / 3년)</p>
+    html += `<div class="card" id="holdCard"><h2>보유 현황</h2><p class="desc">총 ${won(W.nav)} · 위험기여 = 그 종목이 포트폴리오 변동성에서 차지하는 몫 (EWMA ≈ 최근 1개월 / 3년)</p>
       ${table(["종목", "비중", "위험기여<div class=\"note\">최근 / 3년</div>", "연변동성<div class=\"note\">최근</div>"], tk.map(t => [`<b>${esc(t)}</b>${S.market.rs[t] ? `<div class="note">상대강도 ${esc(S.market.rs[t].state)}</div>` : ""}`, `${pct(W.w[t])}<div class="note">${won(W.values[t])}</div>`, C[t] ? `${pct(C[t].ewma)}<div class="note">${pct(C[t].y3)}</div>` : "–", C[t] ? pct(C[t].ewma_vol) : "–"]))}</div>`;
     // VaR
     const util = d.util, ucol = util > 1 ? "--crit" : util > S.set.limit.warn ? "--warn" : "--good";
     const rows = E.HORIZONS.map(([h, lab]) => { const r = V[m][h]; if (!r) return null; const LH = E.limHC(S.set.limit), isB = m === "boot", mark = c => isB && h === LH.h && c === LH.c ? ' style="color:var(--accent);font-weight:700"' : "";
       return [isB && h === LH.h ? `<b>${lab}</b> <span class="pill">한도 기준</span>` : lab, `<span${mark(0.95)}>${won(r[0.95].amt)}</span><br><span class="note">${pct(r[0.95].pct)}</span>`, `<span${mark(0.99)}>${won(r[0.99].amt)}</span><br><span class="note">${pct(r[0.99].pct)}</span>`, `${won(r[0.95].es_amt)}`]; }).filter(Boolean);
-    html += `<div class="card"><h2>VaR (원화 기준, 환율 위험 포함) ${ib("VaR")}</h2>
+    html += `<div class="card" id="varCard"><h2>VaR (원화 기준, 환율 위험 포함) ${ib("VaR")}</h2>
       <div class="seg" id="varSeg">${[["boot", "블록 부트스트랩"], ["ewma", "EWMA(최근 변동성)"], ["hs250", "역사적 250일"]].map(([k, l]) => `<button data-k="${k}" class="${k === m ? "on" : ""}">${l}</button>`).join("")}</div>
       <p class="desc">${{ boot: `최근 ${V.years}년 일간 수익을 21일 블록으로 1만 번 재표본. 기대 초과수익 0 가정.`, ewma: "최근 변동성(λ=0.94, 체감 약 1개월)이 그대로 이어진다고 가정한 정규 근사.", hs250: "최근 250거래일 실제 손익. 10일은 √10 환산(바젤 관행)." }[m]}</p>
       ${table(["기간", "95% VaR", "99% VaR", "95% ES"], rows)}
@@ -349,13 +452,13 @@ function renderPort() {
       <div class="note">사용률 ${pct(util, 0)} (부트스트랩 기준) · 세로선 = 한도 100%</div>${limActHtml(d)}</div>`;
     html += boundsCard() + plansCard(d) + simCard();
     // 추천
-    html += `<div class="card"><h2>지금 할 일</h2><p class="desc">예측이 잘 되는 위험(상관·변동성·중복 노출)을 근거로 고른 변경안. 기대수익 가정 세 가지 모두에서 샤프가 좋아지면 '견고한 개선'.</p><div id="recBox">${S.rec && S.rec.error ? `<p class="desc">추천 계산 실패: ${esc(S.rec.error)}</p>` : S.rec ? recHtml() : spin("편입·편출 효과 계산 중…")}</div></div>`;
+    html += `<div class="card" id="recCard"><h2>지금 할 일</h2><p class="desc">예측이 잘 되는 위험(상관·변동성·중복 노출)을 근거로 고른 변경안. 기대수익 가정 세 가지 모두에서 샤프가 좋아지면 '견고한 개선'.</p><div id="recBox">${S.rec && S.rec.error ? `<p class="desc">추천 계산 실패: ${esc(S.rec.error)}</p>` : S.rec ? recHtml() : spin("편입·편출 효과 계산 중…")}</div></div>`;
     // 스트레스
-    html += `<div class="card"><h2>과거 위기 재현 (현재 비중)</h2>${table(["위기", "내 포트", "S&P500"], d.S.map(s => [`${esc(s.name)}<div class="note">${esc(s.type)}</div>`, `${s.krw === null ? "–" : `<b>${sg(s.krw)}</b><div>${wonS(s.krw * W.nav)}</div>`}<div class="note">달러 ${sg(s.usd)}</div>`, `${sg(s.spy_krw)}<div class="note">달러 ${sg(s.spy)}</div>`]))}
+    html += `<div class="card" id="stressCard"><h2>과거 위기 재현 (현재 비중)</h2>${table(["위기", "내 포트", "S&P500"], d.S.map(s => [`${esc(s.name)}<div class="note">${esc(s.type)}</div>`, `${s.krw === null ? "–" : `<b>${sg(s.krw)}</b><div>${wonS(s.krw * W.nav)}</div>`}<div class="note">달러 ${sg(s.usd)}</div>`, `${sg(s.spy_krw)}<div class="note">달러 ${sg(s.spy)}</div>`]))}
       <p class="note">위부터 원화 수익률, 예상 손익 금액(지금 평가액 ${won(W.nav)} × 원화 수익률), 달러 기준 수익률. 같은 통화끼리 비교하세요. 원화와 달러의 차이 = 환율 효과(위기 때 원화 약세로 달러 자산의 원화 손실이 줄어드는 경우가 많음). 상장 전 구간은 비슷한 ETF로 이어 붙였습니다.</p></div>`;
     const rule = S.set.rule, tg = S.set.targets || null, RC = P.RC || [], RB = P.RB, SLV = rule.basis === "sleeve", kNow = E.riskyShare(W.w);
     const st = r => r.act === "now" ? badge("warning", `지금 ${r.side} ${won(r.amt)}`) : r.act === "later" ? badge("info", `${RB.next} 점검 때 ${r.side}`) + `<div class="note">지금 기준 ${won(r.amt)}</div>` : r.out ? '<span class="pill">범위 밖 · 정기 점검 때</span>' : '<span class="pill">유지</span>';
-    html += `<div class="card"><h2>리밸런싱 ${ib("리밸런싱")}</h2>
+    html += `<div class="card" id="rbCard"><h2>리밸런싱 ${ib("리밸런싱")}</h2>
       <p class="desc">현재 규칙: <b>${E.RULES[rule.mode]}</b>${rule.mode === "calendar" || rule.mode === "both" ? ` · ${E.FREQ[rule.freq]}` : ""}${rule.mode === "band" || rule.mode === "both" ? ` · ±${pct(rule.abs, 0)}p${rule.rel > 0 ? ` 또는 ±${pct(rule.rel, 0)} 중 좁은 쪽` : ""}` : ""} ${SLV ? " · <b>위험자산 안 비율 기준</b>" : ""} (설정에서 변경) · 목표비중: ${tg ? "설정됨" : "미설정 → 현재 비중을 목표로 가정"}</p>
       ${tg && RB ? table(["종목", SLV ? "현재<div class=\"note\">위험자산 안</div>" : "현재", "목표 (허용범위)", "상태"], RB.rows.map(r => [r.t, pct(r.cur), `${pct(r.tg, 0)}<div class="note">${pct(Math.max(0, r.tg - r.bd))}~${pct(r.tg + r.bd)}</div>`, st(r)])) : ""}
       ${tg && RB && rule.mode !== "band" ? `<p class="note">${rule.mode === "both" ? `정기 점검 방식이라 허용범위를 벗어나도 ${RB.next} 점검 때 벗어나 있을 때만 매매합니다.` : `정기 방식이라 ${RB.next}에 목표비중으로 맞춥니다.`}${RB.due ? " 지금이 점검 시기입니다." : ""}</p>` : ""}
@@ -363,7 +466,7 @@ function renderPort() {
       <h3>규칙별 과거 10년 비교 (원화, 목표비중으로 시작)</h3>
       ${RC.length ? table(["규칙", "연수익", "변동성", "최대낙폭", "매매 횟수/년", "회전율/년"], RC.map(r => [`${r.mine ? "<b>▶ " : ""}${esc(r.label)}${r.mine ? "</b>" : ""}`, pct(r.cagr), pct(r.vol), pct(r.mdd), num(r.rebPerYear, 1), pct(r.turnPerYear, 0)])) : ""}
       <p class="note">${RC.length ? RC[0].from : "–"}부터 계산. 회전율이 높을수록 양도세(연 250만원 공제 후 22%)와 매매비용이 커집니다. VaR와 투자선은 '현재 비중 유지'를 가정합니다. ${RC.length ? `바이앤홀드로 10년 두면 비중이 ${Object.entries(RC[0].driftW).map(([k, v]) => `${k} ${pct(v, 0)}`).join(", ")}로 바뀝니다.` : ""} 위험한도에 따른 크기 조절은 이 비교에 들어 있지 않습니다.</p></div>`;
-    html += `<div class="card"><h2>보유 종목 간 상관 (중복 노출) ${ib("중복 노출")}</h2>${table(["쌍", "3개월", "6개월", "12개월"], d.D.map(x => [`${x.a}–${x.b}`, num(x.c63), num(x.c126), num(x.c252)]))}<p class="note">6개월 상관 ${S.market.defaults.signals.dup_corr || 0.9} 초과 = 같은 위험을 두 번 지는 상태.</p></div>`;
+    html += `<div class="card" id="corrCard"><h2>보유 종목 간 상관 (중복 노출) ${ib("중복 노출")}</h2>${table(["쌍", "3개월", "6개월", "12개월"], d.D.map(x => [`${x.a}–${x.b}`, num(x.c63), num(x.c126), num(x.c252)]))}<p class="note">6개월 상관 ${S.market.defaults.signals.dup_corr || 0.9} 초과 = 같은 위험을 두 번 지는 상태.</p></div>`;
   } else if (P && P.empty) html += `<div class="card empty">입력한 종목의 가격 데이터가 아직 없습니다.</div>`;
   el.innerHTML = html;
   bindHoldings();
@@ -465,7 +568,7 @@ function plansCard(d) {
       <details style="margin-top:8px"><summary>매매 ${p.trades.length}건 보기 (주수)</summary>${tradeTable(p.trades)}<p class="note">매매 후 남는 원화 현금 약 ${won(p.cash)}. 오늘 가격·환율 기준, 정수 주로 맞춘 뒤 VaR를 다시 계산한 값입니다.</p></details>
       <div class="row" style="margin-top:8px"><button class="btn" data-plan="${i}">시뮬레이터에 넣기</button></div></div>`;
   }).join("") + `<p class="note">균형 기대수익이 높을수록 같은 한도 안에서 수익 여지를 더 남긴 안입니다. '새로 편입' 안은 후보 ETF를 최대 30%까지 넣어 보고 가장 나은 것만 보여줍니다. 계산 창: 최근 ${P.years}년.</p>`;
-  return `<div class="card"><h2>한도 맞춤 재편안 ${ib("한도 맞춤 재편안")}</h2>
+  return `<div class="card" id="planCard"><h2>한도 맞춤 재편안 ${ib("한도 맞춤 재편안")}</h2>
     <div class="row"><label class="small">목표 사용률</label><select id="planT">${[0.7, 0.8, 0.9, 1].map(x => `<option value="${x}" ${Math.abs(x - tg) < 1e-9 ? "selected" : ""}>${pct(x, 0)}</option>`).join("")}</select><button class="btn" id="planGo">계산</button><span class="note">한도 ${won(d.limAmt)}</span></div>
     <div id="planBox" style="margin-top:8px">${body}</div></div>`;
 }
@@ -486,7 +589,7 @@ function simCard() {
   if (!portReady()) return "";
   const opts = E.tickers(S.ctx).sort().map(t => `<option value="${t}">${esc(S.market.names[t] || "")}</option>`).join("");
   const R = simRows(), lp = S.market.last_px, fx = S.market.meta.fx_now;
-  let html = `<div class="card" id="simCard"><h2>재편 시뮬레이션</h2><p class="desc">바꿀 주수를 넣고 '계산'을 누르면 같은 한도·같은 계산 창으로 지금과 비교합니다. 매매 차액은 원화 현금으로 처리합니다.</p>
+  let html = `<div class="card" id="simCard"><h2>재편 시뮬레이션${S.simNote ? ` <span class="pill">${esc(S.simNote)}</span>` : ""}</h2><p class="desc">바꿀 주수를 넣고 '계산'을 누르면 같은 한도·같은 계산 창으로 지금과 비교합니다. 매매 차액은 원화 현금으로 처리합니다.</p>
     <datalist id="tk2">${opts}</datalist>
     <div class="tbl"><table><thead><tr><th>종목</th><th>지금</th><th>바꾼 뒤</th><th>평가액</th></tr></thead><tbody>${R.map((r, i) => `<tr>
       <td>${r.now ? esc(r.t) : `<input list="tk2" data-st="${i}" value="${esc(r.t)}" placeholder="티커" style="width:84px" autocapitalize="characters">`}</td><td>${r.now || 0}</td>
@@ -538,7 +641,7 @@ function bindSim() {
   const go = $("#simGo"); if (!go) return;
   document.querySelectorAll("[data-ss],[data-st]").forEach(el => el.oninput = readSim);
   $("#simAdd").onclick = () => { readSim(); simRows().push({ t: "", now: 0, shares: 0 }); renderPort(); };
-  $("#simReset").onclick = () => { S.sim = null; S.simRes = null; renderPort(); };
+  $("#simReset").onclick = () => { S.sim = null; S.simRes = null; S.simNote = null; renderPort(); };
   go.onclick = () => { readSim(); go.disabled = true; $("#simOut").innerHTML = spin("계산 중… 잠시만 기다려 주세요");
     runSim().then(() => { go.disabled = false; const o = $("#simOut"); if (o) { o.innerHTML = simResHtml(); bindSimApply(); } }).catch(e => { go.disabled = false; const o = $("#simOut"); if (o) o.textContent = "계산 실패: " + (e.message || e); }); };
   bindSimApply();

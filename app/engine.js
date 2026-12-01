@@ -402,6 +402,11 @@
     let ms = eff[0]; for (const r of eff) if ((r.ret - opt.rf) / r.vol > (ms.ret - opt.rf) / ms.vol) ms = r;
     return { pts: eff, minVar: eff[0], maxSharpe: ms };
   };
+  // 투자선 위에서 변동성이 vol 인 지점의 비중 (양옆 점 사이 보간)
+  E.wAtVol = function (fr, vol) {
+    const P = fr.pts; if (vol <= P[0].vol) return P[0].w.slice(); if (vol >= P[P.length - 1].vol) return P[P.length - 1].w.slice();
+    for (let i = 1; i < P.length; i++) if (P[i].vol >= vol) { const a = P[i - 1], b = P[i], f = (vol - a.vol) / (b.vol - a.vol); return a.w.map((x, j) => x + (b.w[j] - x) * f); }
+  };
   E.retAtVol = function (fr, vol) {
     const P = fr.pts; if (vol <= P[0].vol) return P[0].ret; if (vol >= P[P.length - 1].vol) return P[P.length - 1].ret;
     for (let i = 1; i < P.length; i++) if (P[i].vol >= vol) { const a = P[i - 1], b = P[i]; return a.ret + (b.ret - a.ret) * (vol - a.vol) / (b.vol - a.vol); }
@@ -422,7 +427,9 @@
     const res = {};
     for (const [m] of E.METHODS) {
       const ex = E.expected(M, m, opt.erp), fr = E.frontier(ex.mu, ex.S, { maxW: opt.maxW, rf: ex.rf }), pt = E.point(ex, tk, wm);
-      res[m] = { gap: E.retAtVol(fr, pt.vol) - pt.ret, vol: pt.vol, ret: pt.ret, sharpe: (pt.ret - ex.rf) / pt.vol };
+      // 같은 변동성의 투자선 비중 (원화 현금은 그대로 두고 나머지를 그 비율로)
+      const cashW = wm[CASH] || 0, wT = E.wAtVol(fr, pt.vol).map(x => x * (1 - cashW));
+      res[m] = { gap: E.retAtVol(fr, pt.vol) - pt.ret, vol: pt.vol, ret: pt.ret, sharpe: (pt.ret - ex.rf) / pt.vol, wNow: pt.v, wTarget: wT, retTarget: E.retAtVol(fr, pt.vol) };
     }
     return { tickers: tk, months: M.rows.length, res };
   };
@@ -655,6 +662,9 @@
       const w1 = a.kind === "derisk" && la && la.w1 ? la.w1 : scenarioWeights(w, a.from, a.to, a.amt);
       if (BWr && Object.keys(BWr).some(t => (BWr[t].lo !== undefined && (w1[t] || 0) < BWr[t].lo - 0.002) || (BWr[t].hi !== undefined && (w1[t] || 0) > BWr[t].hi + 0.002))) continue; // 최소·최대 주수를 어기는 안은 빼기
       const ev = E.evaluate(ctx, w, w1, nav, set);
+      { const hc = E.limHC(set.limit), off = diag.V.boot[hc.h][hc.c].amt, off1 = diag.V.boot[252][0.95].amt;
+        if (ev.varL0 > 0) { ev.varL1 = off * ev.varL1 / ev.varL0; ev.varL0 = off; }
+        if (ev.var1y0 > 0) { ev.var1y1 = off1 * ev.var1y1 / ev.var1y0; ev.var1y0 = off1; } }
       out.push(Object.assign(a, ev, { title: a.kind === "add" ? `${a.to} ${pct(a.amt, 0)} 편입` : a.kind === "derisk" ? `위험자산 ${pct(a.amt, 0)} → SGOV` : `${a.from} ${pct(a.amt, 0)} → ${a.to}` }));
     }
     out.forEach(o => { o.rank = (o.dVolEwma / o.volEwma0 + o.dVol3y / o.vol3y0) / 2 - 0.02 * o.better; });

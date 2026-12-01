@@ -98,6 +98,12 @@ input[type=range]{width:100%;padding:0}
 #busy.on{opacity:1;transform:translate(-50%,0)}
 #busy .spin{border-color:rgba(127,127,127,.5);border-top-color:var(--card,#fff)}
 .btn[disabled]{opacity:.6}
+.alert.click{cursor:pointer;border-radius:10px;-webkit-tap-highlight-color:transparent}
+.alert.click:active{background:var(--grid)}
+.alert .chev{margin-left:auto;padding-left:8px;color:var(--muted);font-size:20px;line-height:1;align-self:center}
+@keyframes flashbg{0%{box-shadow:0 0 0 3px var(--s1)}100%{box-shadow:0 0 0 0 transparent}}
+.card.flash{animation:flashbg 1.6s ease-out}
+#sheetBox ul{margin:6px 0 0 18px;padding:0}#sheetBox li{margin:4px 0}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--grid);border-top-color:var(--accent);border-radius:50%;animation:sp 0.8s linear infinite;vertical-align:-2px}
 @keyframes sp{to{transform:rotate(360deg)}}
 .empty{padding:20px 6px;text-align:center;color:var(--ink2)}
@@ -110,7 +116,7 @@ details summary{cursor:pointer;color:var(--ink2);font-size:13px}
 .ib:before{content:"i"}
 #sheet{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;z-index:50;align-items:flex-end;justify-content:center}
 #sheet.on{display:flex}
-#sheet .box{background:var(--card);color:var(--ink);width:100%;max-width:560px;border-radius:14px 14px 0 0;padding:16px 16px calc(18px + env(safe-area-inset-bottom));max-height:75vh;overflow:auto}
+#sheet .box{background:var(--card);color:var(--ink);width:100%;max-width:560px;border-radius:14px 14px 0 0;padding:16px 16px calc(18px + env(safe-area-inset-bottom));max-height:85vh;overflow:auto}
 #sheet h3{margin:0 0 8px;font-size:15px}#sheet p{margin:0 0 8px;color:var(--ink2);font-size:13.5px}#sheet dl{margin:0;font-size:13px}#sheet dt{font-weight:600;margin-top:6px}#sheet dd{margin:0;color:var(--ink2)}
 </style>
 </head>
