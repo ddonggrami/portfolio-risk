@@ -258,10 +258,10 @@ function renderHome() {
   const el = $("#v-home");
   if (!S.market) { el.innerHTML = S.loadError ? `<div class="card"><h2>데이터를 불러오지 못했습니다</h2><p class="desc">${esc(S.loadError)}</p></div>` : spin("불러오는 중…"); return; }
   const h = health(), m = S.market.meta, rg = S.market.regime;
-  let html = `<div class="card"><div class="spread"><h2>점검 상태</h2>${badge(h.lv, h.txt)}</div>
+  let html = syncBanner() + `<div class="card"><div class="spread"><h2>점검 상태</h2>${badge(h.lv, h.txt)}</div>
     <div class="grid2" style="margin-top:8px">
       <div class="kpi"><div class="l">마지막 점검</div><div class="v">${m.generated.slice(5)}</div><div class="s">${h.age < 1 ? Math.round(h.age * 60) + "분 전" : h.age.toFixed(1) + "시간 전"}</div></div>
-      <div class="kpi"><div class="l">다음 자동 점검</div><div class="v">${h.next ? kst(h.next) : "–"}</div><div class="s">미장 중 매시간 · 매일 마감 후</div></div>
+      <div class="kpi"><div class="l">다음 자동 점검</div><div class="v">${h.next ? kst(h.next) : "–"}</div><div class="s">미장 중 매시간 · 매일 마감 후 예정 — GitHub 예약 실행은 자주 늦거나 빠지니 급할 땐 '지금 점검'</div></div>
     </div>
     <div class="row" style="margin-top:10px"><button class="btn primary" id="runNow">지금 점검</button><span class="note" id="runMsg">${S.token ? "누르면 3~5분 뒤 새 결과가 반영됩니다" : "설정에서 GitHub 토큰을 넣으면 쓸 수 있습니다"}</span></div>
     ${m.failed && m.failed.length ? `<p class="note">가격 수집 실패: ${m.failed.join(", ")}</p>` : ""}
@@ -288,6 +288,7 @@ function renderHome() {
       <div class="kpi"><div class="l">S&P500 최근 3개월</div><div class="v">${sg(rg.spy_ret3m)}</div><div class="s">무위험 ${pct(m.rf_now, 2)} · 원/달러 ${Math.round(m.fx_now).toLocaleString()}</div></div>
     </div></div>`;
   el.innerHTML = html;
+  bindSyncBanner();
   const rb = $("#runNow"); if (rb) rb.onclick = runNow;
   el.querySelectorAll("[data-go]").forEach(b => b.onclick = () => go(b.dataset.go));
 }
@@ -316,7 +317,7 @@ function readHoldings(keepEmpty) {
 function renderPort() {
   const el = $("#v-port");
   if (!S.ctx) { el.innerHTML = spin(); return; }
-  let html = holdingsEditor();
+  let html = syncBanner() + holdingsEditor();
   const P = S.port;
   if (P && P.pending) html += `<div class="card"><h2>분석 중</h2><p class="desc">${spin("VaR·위기 시나리오·한도를 계산하고 있습니다. 휴대폰에서는 몇 초 걸릴 수 있어요. 그동안 입력은 계속 하셔도 됩니다.")}</p></div>`;
   else if (P && P.error) html += `<div class="card"><h2>분석하지 못했습니다</h2><p class="desc">${esc(P.error)}</p></div>`;
@@ -367,7 +368,7 @@ function renderPort() {
   el.innerHTML = html;
   bindHoldings();
   const vs = $("#varSeg"); if (vs) vs.querySelectorAll("button").forEach(b => b.onclick = () => { S.set.varMethod = b.dataset.k; saveSet(); renderPort(); });
-  bindRec(); bindBounds(); bindPlans(); bindSim();
+  bindSyncBanner(); bindRec(); bindBounds(); bindPlans(); bindSim();
 }
 function limActHtml(d) {
   const a = d.limAct;
@@ -882,11 +883,44 @@ async function runNow() {
     msg.textContent = "10분 넘게 끝나지 않았습니다. 나중에 다시 확인하세요.";
   } catch (e) { msg.textContent = String(e.message || e); }
 }
+// 카톡 서버로 올라가는 내용(보유내역+설정)의 서명 — 마지막으로 올린 것과 다르면 '서버와 다름' 경고
+function syncPayload() { return { holdings: S.holdings, cash: S.cash, settings: { limit: S.set.limit, targets: S.set.targets, ddWarn: S.set.ddWarn, moveTh: S.set.moveTh, erp: S.set.erp, rfKRW: S.set.rfKRW, rule: S.set.rule, bounds: S.set.bounds || null } }; }
+function syncSig() { const p = syncPayload(); return JSON.stringify([p.holdings.filter(h => h.t && h.shares > 0).map(h => [h.t, +h.shares]).sort(), +p.cash || 0, p.settings]); }
+function syncDirty() { return LS.get("syncedSig", null) !== syncSig(); }
+window.__syncSig = syncSig; // 점검(테스트)용
 async function syncUp(pw) {
-  const box = await E.encrypt({ holdings: S.holdings, cash: S.cash, settings: { limit: S.set.limit, targets: S.set.targets, ddWarn: S.set.ddWarn, moveTh: S.set.moveTh, erp: S.set.erp, rfKRW: S.set.rfKRW, rule: S.set.rule, bounds: S.set.bounds || null }, saved: new Date().toISOString() }, pw);
-  let sha; try { sha = (await gh("/contents/portfolio.enc.json")).sha; } catch (e) { }
+  const saved = new Date().toISOString(), sig = syncSig();
+  const box = await E.encrypt(Object.assign(syncPayload(), { saved }), pw);
+  let sha, cur = null; try { cur = await gh("/contents/portfolio.enc.json"); sha = cur.sha; } catch (e) { }
+  // 비밀번호가 서버 비밀번호와 다르면 서버가 못 읽어 카톡 알림이 조용히 멈춤 → 기존 파일로 먼저 확인
+  if (cur && cur.content) { let ok = false; try { await E.decrypt(JSON.parse(decodeURIComponent(escape(atob(cur.content.replace(/\s/g, ""))))), pw); ok = true; } catch (e) { } if (!ok) throw new Error("비밀번호가 서버(PORTFOLIO_PASSWORD)와 다릅니다"); }
   const content = btoa(unescape(encodeURIComponent(JSON.stringify(box))));
   await gh("/contents/portfolio.enc.json", { method: "PUT", body: JSON.stringify({ message: "update encrypted portfolio", content, sha }) });
+  LS.set("syncedSig", sig); LS.set("syncedAt", saved);
+  setTimeout(() => { if (S.view === "home") renderHome(); else if (S.view === "port") refreshPort(); }, 0);
+}
+// 휴대폰과 카톡 서버의 보유내역·설정이 다르면 크게 경고하고 바로 올릴 수 있게
+function syncBanner() {
+  const st = S.status; if (!S.holdings.length || !st || st.kakao === "off") return "";
+  if (!syncDirty()) return "";
+  const sv = st.pf_saved ? kst(new Date(st.pf_saved)) : (st.portfolio ? "예전" : null);
+  const hasPw = !!LS.get("pw", "");
+  return `<div class="card" style="border:2px solid var(--critical,#d33)"><div class="spread"><h2>카톡 알림이 다른 보유내역으로 계산 중</h2>${badge("critical", "동기화 필요")}</div>
+    <p class="desc">${sv ? `카톡 서버에는 <b>${esc(sv)}</b>에 저장된 보유내역·설정이 있습니다.` : "카톡 서버에 보유내역이 없습니다."} 이 휴대폰의 보유내역·설정과 달라서, 카톡에 온 VaR·경고는 앱 화면과 다를 수 있습니다. 올리면 다음 점검부터 같아집니다.</p>
+    ${!S.token ? `<p class="note">이 휴대폰에 GitHub 토큰이 없습니다 — <a href="#" id="sbGoSet">설정 → 동기화</a>에서 한 번 넣어 주세요.</p>` :
+      `${hasPw ? "" : `<input type="password" id="sbPw" placeholder="동기화 비밀번호 (PORTFOLIO_PASSWORD)" style="width:100%;margin-top:6px"><label class="small" style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="sbKeep" checked> 기억하고 앞으로 자동으로 올리기</label>`}
+      <div class="row" style="margin-top:8px"><button class="btn primary" id="sbUp">지금 올리기</button><span class="note" id="sbMsg"></span></div>`}</div>`;
+}
+function bindSyncBanner() {
+  const g = $("#sbGoSet"); if (g) g.onclick = e => { e.preventDefault(); go("set"); };
+  const b = $("#sbUp"); if (!b) return;
+  b.onclick = () => {
+    const pw = LS.get("pw", "") || ($("#sbPw") && $("#sbPw").value);
+    if (!pw) { $("#sbMsg").textContent = "비밀번호를 넣어 주세요"; return; }
+    b.disabled = true; $("#sbMsg").innerHTML = '<span class="spin"></span> 올리는 중';
+    syncUp(pw).then(() => { if (!LS.get("pw", "") && $("#sbKeep") && $("#sbKeep").checked) LS.set("pw", pw); const m = $("#sbMsg"); if (m) m.textContent = "올렸습니다 · 다음 점검부터 카톡도 같은 숫자"; })
+      .catch(e => { b.disabled = false; const m = $("#sbMsg"); if (m) m.textContent = "실패: " + (e.message || e) + (/401|403|Bad credentials/i.test(String(e)) ? " — 토큰을 다시 넣어 주세요" : ""); });
+  };
 }
 // 설정을 바꾸면 알림 서버에도 자동 반영 (토큰과 비밀번호를 기억해 둔 경우)
 function autoSync(sel, msg) {
@@ -931,7 +965,7 @@ function renderSet() {
     <p class="desc">보유내역을 비밀번호로 암호화(AES-256)해서 저장소에 올립니다. 서버는 GitHub Secret의 PORTFOLIO_PASSWORD로만 풀 수 있으니 같은 비밀번호를 쓰세요.</p>
     <input type="password" id="pw" placeholder="비밀번호 (Secret과 동일)" value="${LS.get("pw", "") ? "••••••••" : ""}" style="width:100%">
     <label class="small" style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="pwKeep" ${LS.get("pw", "") ? "checked" : ""}> 이 휴대폰에 기억하고, 내 포트에서 저장할 때마다 자동으로 올리기</label>
-    <div class="row" style="margin-top:8px"><button class="btn primary" id="syncB">암호화해서 올리기</button><span class="note" id="syncMsg">${S.token && LS.get("pw", "") ? "자동 동기화 켜짐" : ""}</span></div></div>
+    <div class="row" style="margin-top:8px"><button class="btn primary" id="syncB">암호화해서 올리기</button><span class="note" id="syncMsg">${S.token && LS.get("pw", "") ? "자동 동기화 켜짐" : ""}${syncDirty() ? " · <b>서버와 다름 — 올려야 함</b>" : LS.get("syncedAt", "") ? ` · 마지막으로 올림 ${kst(new Date(LS.get("syncedAt", "")))}` : ""}</span></div></div>
   <div class="card"><h2>방법과 검증</h2>
     <details><summary>VaR</summary><p class="desc">원화 기준(달러 수익 × 환율 변화). 부트스트랩: 최근 10년 일간 수익을 21일 블록으로 1만 경로 재표본, 기대 초과수익 0. EWMA: λ=0.94(RiskMetrics). 역사적: 최근 250일(바젤). 극단값은 제거하지 않음.</p></details>
     <details><summary>상관·짝 찾기</summary><p class="desc">달러 수익률, 1·3·6·12개월 창. 하락장 상관 = 기준 자산이 떨어진 날만. 6개월 상관의 다음 6개월 예측력 0.89, 하락장 상관 0.81로 검증.</p></details>
